@@ -9,6 +9,7 @@ import android.service.quicksettings.TileService;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.lang.reflect.Method;
+import java.util.concurrent.TimeUnit;
 
 import rikka.shizuku.Shizuku;
 
@@ -54,6 +55,60 @@ final class Matte {
 
     static boolean running() { return Shizuku.pingBinder(); }
 
+    // ---------- Root (su) ----------
+    // Third method: run the same two commands through su. Needs a rooted phone and a root manager (Magisk, KernelSU, APatch).
+    static final String ROOT = "root";
+    static final int ROOT_UNKNOWN = 0, ROOT_GRANTED = 1, ROOT_DENIED = 2, ROOT_MISSING = 3;
+    private static volatile int rootState = ROOT_UNKNOWN;
+    private static volatile boolean rootChecking;
+
+    static boolean rootMethod(Context c) { return ROOT.equals(prefs(c).getString("method", "")); }
+
+    static int rootState() { return rootState; }
+
+    static boolean rootChecking() { return rootChecking; }
+
+    // Blocking: call off the main thread. The root manager may show a grant prompt and wait for the answer.
+    static synchronized int rootCheck() {
+        rootChecking = true;
+        try {
+            Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", "id"});
+            String out;
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+                out = r.readLine();
+            }
+            if (!p.waitFor(30, TimeUnit.SECONDS)) { p.destroy(); return rootState = ROOT_DENIED; }
+            return rootState = out != null && out.contains("uid=0") && p.exitValue() == 0 ? ROOT_GRANTED : ROOT_DENIED;
+        } catch (java.io.IOException e) {
+            return rootState = ROOT_MISSING; // no su binary
+        } catch (InterruptedException e) {
+            return rootState = ROOT_DENIED;
+        } finally {
+            rootChecking = false;
+        }
+    }
+
+    static int rootSh(String cmd) throws Exception {
+        Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd});
+        p.getOutputStream().close();
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+            while (r.readLine() != null) { /* drain */ }
+        }
+        return p.waitFor();
+    }
+
+    // ---------- Method-aware access ----------
+
+    // Can Matte change the setting right now with the chosen method? Never blocks (root uses the last check).
+    static boolean ready(Context c) {
+        return rootMethod(c) ? rootState == ROOT_GRANTED : ready();
+    }
+
+    static boolean waitReady(Context c, long ms) {
+        if (!rootMethod(c)) return waitReady(ms);
+        return rootState == ROOT_GRANTED || rootCheck() == ROOT_GRANTED;
+    }
+
     static boolean ready() {
         try { return running() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED; }
         catch (Throwable t) { return false; }
@@ -81,7 +136,8 @@ final class Matte {
     // Blocking: call off the main thread. Returns true if the property now holds the wanted value.
     static synchronized boolean apply(Context c, boolean on) {
         try {
-            sh("setprop " + PROP + " " + (on ? level(c) : OFF) + " && am crash com.android.systemui");
+            String cmd = "setprop " + PROP + " " + (on ? level(c) : OFF) + " && am crash com.android.systemui";
+            if (rootMethod(c)) rootSh(cmd); else sh(cmd);
         } catch (Exception e) { return false; }
         boolean ok = isOn() == on;
         if (ok) prefs(c).edit().putBoolean("on", on).putLong("since", on ? System.currentTimeMillis() : 0)
@@ -109,8 +165,10 @@ final class Matte {
         return t > bootTime() ? t : 0;
     }
 
-    // After a reboot the property is gone. Re-apply once Shizuku is usable, only if it is actually missing.
+    // After a reboot the property is gone. Re-apply once the method is usable, only if it is actually missing.
+    // Blocking for root (may run su), so call off the main thread.
     static synchronized void autoApply(Context c) {
-        if (prefs(c).getBoolean("auto", false) && resetByRestart(c) && ready()) apply(c, true);
+        if (!prefs(c).getBoolean("auto", false) || !resetByRestart(c)) return;
+        if (rootMethod(c) ? waitReady(c, 0) : ready()) apply(c, true);
     }
 }

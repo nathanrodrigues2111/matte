@@ -54,6 +54,14 @@ ColorOS 17 draws heads-up banners and shade cards as light grey frosted glass wi
 
 Matte turns itself back on after a reboot once Shizuku is running.
 
+**On a rooted phone, with root**
+
+1. Install Matte from [Releases](https://github.com/nathanrodrigues2111/matte/releases/latest).
+2. Open Matte, choose **Use root**, and allow Matte in your root manager (Magisk, KernelSU or APatch).
+3. Switch Matte on, or add the Matte tile to Quick Settings.
+
+No Shizuku needed. With "Re-apply automatically" on, Matte turns itself back on after a reboot as soon as the phone has booted. Root is optional: the app runs the same two commands as the adb method through `su`, nothing else changes.
+
 **From a computer, with adb**
 
 ```sh
@@ -107,7 +115,7 @@ No. Sleep, lock and SystemUI restarts are fine, a full phone restart resets it. 
 <details>
 <summary><b>Is it safe?</b></summary>
 
-It sets one debug property SystemUI already supports and restarts the status bar. No root, no system files touched, fully reversible.
+It sets one debug property SystemUI already supports and restarts the status bar. No system files touched, fully reversible. Root is never needed; the optional root method only uses `su` to run those same two commands.
 </details>
 
 <details>

@@ -159,6 +159,11 @@ public class Main extends AppCompatActivity {
 
     boolean shizuku() { return method().equals("shizuku"); }
 
+    boolean root() { return method().equals(Matte.ROOT); }
+
+    // Shizuku and root both switch from the phone itself, so they share the switch, tile, auto re-apply and slider.
+    boolean direct() { return shizuku() || root(); }
+
     void update() {
         if (!busy && !onChooser) Matte.observe(this);
         for (Runnable r : updaters) r.run();
@@ -194,6 +199,7 @@ public class Main extends AppCompatActivity {
             compatCard(true);
             section("How should Matte switch?");
             choice(R.drawable.ic_extension, "Use Shizuku", "One tap on the phone. Needs the free Shizuku app.", "shizuku");
+            choice(R.drawable.ic_key, "Use root", "One tap, no extra app. Needs a rooted phone.", Matte.ROOT);
             choice(R.drawable.ic_terminal, "Use a computer", "No extra app. Run one command over USB.", "computer");
             content.addView(caption("You can change this any time."));
         });
@@ -224,10 +230,10 @@ public class Main extends AppCompatActivity {
             boolean co17 = colorOs17() != null;
             if (!co17) compatCard(false);
             hero();
-            if (shizuku()) shizukuSetup(); else computerSetup();
-            if (shizuku()) afterRestart();
+            if (shizuku()) shizukuSetup(); else if (root()) rootSetup(); else computerSetup();
+            if (direct()) afterRestart();
             tryIt();
-            if (shizuku()) experimental();
+            if (direct()) experimental();
             settings();
         });
     }
@@ -258,7 +264,7 @@ public class Main extends AppCompatActivity {
         txt.addView(lasts);
         col.addView(txt);
 
-        MaterialSwitch sw = shizuku() ? switchBar(col) : null;
+        MaterialSwitch sw = direct() ? switchBar(col) : null;
         updaters.add(() -> {
             boolean on = Matte.isOn(), reset = Matte.resetByRestart(this);
             p.set(on, true);
@@ -270,10 +276,10 @@ public class Main extends AppCompatActivity {
                 s = t > 0 ? "Active since " + DateFormat.getTimeFormat(this).format(t) : "Active";
             } else if (reset) {
                 h = "Reset by restart";
-                s = shizuku() ? "Tap the switch to re-apply." : "Run the command again to re-apply.";
+                s = direct() ? "Tap the switch to re-apply." : "Run the command again to re-apply.";
             } else {
                 h = Matte.prefs(this).getBoolean("ever", false) ? "Glass is back" : "Glass is on";
-                s = shizuku() ? (Matte.ready() ? "Flip the switch for solid cards." : "Finish setup below to switch.")
+                s = direct() ? (Matte.ready(this) ? "Flip the switch for solid cards." : "Finish setup below to switch.")
                         : "Run the command below on a computer.";
             }
             head.setText(h);
@@ -283,7 +289,7 @@ public class Main extends AppCompatActivity {
                 sw.setTag(true);
                 sw.setChecked(on);
                 sw.setTag(null);
-                sw.setEnabled(Matte.ready() && !busy);
+                sw.setEnabled(Matte.ready(this) && !busy);
             }
         });
     }
@@ -321,7 +327,7 @@ public class Main extends AppCompatActivity {
                 int l = Matte.LEVELS[(int) sl.getValue()];
                 if (l == Matte.level(Main.this)) return;
                 Matte.prefs(Main.this).edit().putInt("barLevel", l).apply();
-                if (!Matte.isOn() || !Matte.ready()) return;
+                if (!Matte.isOn() || !Matte.ready(Main.this)) return;
                 long now = System.currentTimeMillis();
                 if (now - lastLook < 15000) { snack("Saved. Wait a few seconds, then move it again to apply."); return; }
                 lastLook = now;
@@ -396,6 +402,34 @@ public class Main extends AppCompatActivity {
         });
     }
 
+    // Root: su must exist, and the root manager must have granted Matte. The grant prompt appears on the first check.
+    void rootSetup() {
+        section("Setup");
+        LinearLayout c = (LinearLayout) card().getChildAt(0);
+        Row su = new Row(c, R.drawable.ic_counter_1_fill, "Rooted phone");
+        Row perm = new Row(c, R.drawable.ic_counter_2_fill, "Allow Matte");
+        Row notif = new Row(c, R.drawable.ic_notifications, "Notifications");
+        if (Matte.rootState() == Matte.ROOT_UNKNOWN) checkRoot();
+        updaters.add(() -> {
+            int st = Matte.rootState();
+            boolean has = st != Matte.ROOT_MISSING, ok = st == Matte.ROOT_GRANTED;
+            su.step(1, has && st != Matte.ROOT_UNKNOWN, has ? "Root found" : "No su found. Root with Magisk, KernelSU or APatch.", null, null);
+            String s = ok ? "Allowed" : Matte.rootChecking() ? "Waiting for your root manager..."
+                    : st == Matte.ROOT_DENIED ? "Denied. Allow Matte in your root manager, then try again." : "Lets Matte change the setting.";
+            perm.step(2, ok, s, "Allow", has && !Matte.rootChecking() ? this::checkRoot : null);
+            notifRow(notif);
+        });
+    }
+
+    void checkRoot() {
+        if (Matte.rootChecking()) return;
+        new Thread(() -> {
+            Matte.rootCheck();
+            runOnUiThread(this::update);
+        }).start();
+        content.postDelayed(this::update, 300); // show "Waiting for your root manager" once the check has started
+    }
+
     void computerSetup() {
         section("On your computer");
         LinearLayout c = (LinearLayout) card().getChildAt(0);
@@ -456,7 +490,7 @@ public class Main extends AppCompatActivity {
         section("After a restart");
         LinearLayout c = (LinearLayout) card().getChildAt(0);
         Row auto = new Row(c, R.drawable.ic_restart_alt, "Re-apply automatically");
-        auto.sub("When Shizuku starts again after a restart.");
+        auto.sub(root() ? "When your phone starts again after a restart." : "When Shizuku starts again after a restart.");
         MaterialSwitch sw = auto.trailSwitch();
         sw.setChecked(Matte.prefs(this).getBoolean("auto", false));
         sw.setOnCheckedChangeListener((v, on) -> {
@@ -464,7 +498,7 @@ public class Main extends AppCompatActivity {
             Matte.prefs(this).edit().putBoolean("auto", on).apply();
         });
         auto.v.setOnClickListener(v -> sw.toggle());
-        expandable(c, "Starting Shizuku after a restart", "In Shizuku, turn on \"Start on boot\" (Android 13 and newer, "
+        if (shizuku()) expandable(c, "Starting Shizuku after a restart", "In Shizuku, turn on \"Start on boot\" (Android 13 and newer, "
                 + "uses Wireless debugging on Wi-Fi). Otherwise open Shizuku and tap Start after each restart, then Matte "
                 + "re-applies by itself.");
         if (Build.VERSION.SDK_INT >= 33) {
@@ -490,7 +524,7 @@ public class Main extends AppCompatActivity {
             else if (ws.isChecked()) startActivity(new Intent(this, White.class));
             else postTest(this);
         });
-        if (!shizuku()) {
+        if (!direct()) {
             Row notif = new Row(c, R.drawable.ic_notifications, "Notifications");
             updaters.add(() -> notifRow(notif));
         }
@@ -500,7 +534,7 @@ public class Main extends AppCompatActivity {
         section("Settings");
         LinearLayout c = (LinearLayout) card().getChildAt(0);
         Row m = new Row(c, R.drawable.ic_swap_horiz, "Method");
-        m.sub(shizuku() ? "Shizuku" : "Computer");
+        m.sub(shizuku() ? "Shizuku" : root() ? "Root" : "Computer");
         m.trailIcon(R.drawable.ic_chevron_right, com.google.android.material.R.attr.colorOnSurfaceVariant);
         m.v.setOnClickListener(v -> showChooser(false));
         int theme = Matte.prefs(this).getInt("theme", 0);
@@ -558,7 +592,7 @@ public class Main extends AppCompatActivity {
             runOnUiThread(() -> {
                 busy = false;
                 update();
-                snack(ok ? (on ? "Matte is on" : "Back to glass") : "Could not apply. Is Shizuku running?");
+                snack(ok ? (on ? "Matte is on" : "Back to glass") : (root() ? "Could not apply. Is root allowed for Matte?" : "Could not apply. Is Shizuku running?"));
             });
         }).start();
     }
